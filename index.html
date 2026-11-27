@@ -204,6 +204,7 @@
   .btn-ghost:hover{ background:var(--surface-2); }
   .btn-sm{ padding:7px 12px; font-size:12.5px; border-radius:8px; }
   .login-foot{ margin-top:16px; font-size:11.5px; color:var(--ink-muted); text-align:center; }
+  .head-actions{ display:flex; gap:8px; flex-wrap:wrap; }
   .auto-login{ display:flex; align-items:center; gap:7px; font-size:12.5px; color:var(--ink-2); margin:2px 0 14px; cursor:pointer; }
   .auto-login input{ width:auto; margin:0; }
   .login-divider{ display:flex; align-items:center; gap:10px; margin:18px 0 12px; font-size:11.5px; color:var(--ink-muted); }
@@ -1222,9 +1223,14 @@
           <h1>접수 목록</h1>
           <p class="desc">전체 지점의 접수를 검색·필터링하고 처리 상태를 확인하세요.</p>
         </div>
-        <button type="button" class="btn btn-ghost btn-sm" id="btn-open-import" style="width:auto;" hidden>
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7"></path><path d="M17 8l-5-5-5 5"></path><path d="M12 3v13"></path></svg>엑셀 업로드
-        </button>
+        <div class="head-actions">
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-open-import" style="width:auto;" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7"></path><path d="M17 8l-5-5-5 5"></path><path d="M12 3v13"></path></svg>엑셀 업로드
+          </button>
+          <button type="button" class="btn btn-ghost btn-sm" id="btn-export-tickets" style="width:auto;" title="현재 목록(검색·필터 적용)을 엑셀로 저장" hidden>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px;margin-right:4px;"><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-7"></path><path d="M7 10l5 5 5-5"></path><path d="M12 15V3"></path></svg>엑셀 다운로드
+          </button>
+        </div>
       </div>
 
       <div class="card filters">
@@ -2324,6 +2330,7 @@
     var canManageList = isAdmin || identity.role === 'manager';
     $all('[data-tab="members"]').forEach(function(b){ b.hidden = !isAdmin; });
     var impBtn = $('#btn-open-import'); if(impBtn) impBtn.hidden = !isAdmin;
+    var expBtn = $('#btn-export-tickets'); if(expBtn) expBtn.hidden = !isAdmin;
     $all('[data-tab="rules"]').forEach(function(b){ b.hidden = !isAdmin; });
     $all('[data-tab="list"]').forEach(function(b){ b.hidden = !canManageList; });
     $all('[data-tab="stats"]').forEach(function(b){ b.hidden = !canManageList; });
@@ -4969,7 +4976,45 @@
     next();
   }
 
+  /* 접수목록 엑셀 다운로드 (전체관리자 전용) — 현재 목록(검색·필터 적용)을 업로드 양식과 같은 열 구성으로 저장 */
+  function exportTicketsExcel(){
+    if(!state.identity || state.identity.role !== 'admin') return;
+    var btn = $('#btn-export-tickets');
+    if(!state.ticketsLoaded || state.ticketsError){ notify('접수 목록을 불러온 뒤에 다운로드할 수 있습니다.'); return; }
+    var rows = filteredTickets().map(function(t){ return { t: t, no: ticketNumber(t.id) }; });
+    if(!rows.length){ notify('다운로드할 접수가 없습니다.'); return; }
+    rows.sort(function(a, b){ return (a.no || 0) - (b.no || 0); });
+    var kstDate = function(iso){ try{ return new Date(iso).toLocaleDateString('sv-SE', { timeZone: 'Asia/Seoul' }); }catch(e){ return ''; } };
+    var aoa = [['No.', '날짜', '부서(지점)명', '작성자', '분류', '메뉴 경로', '계정(선택)', '회원명(선택)', '회원번호(선택)', '내용(문제/오류/기타)', '완료', '완료확인', '답변', '처리상태', '유형', '답변자', '답변일시', '등록일시']];
+    rows.forEach(function(r){
+      var t = r.t, content = String(t.content || ''), acct = '';
+      var m = content.match(/^\s*\[계정:\s*([^\]]*)\]\s*/);
+      if(m){ acct = m[1].trim(); content = content.slice(m[0].length); }
+      aoa.push([
+        r.no, kstDate(t.createdAt), t.branch || '', t.requester || '', t.category || '', t.menuPath || '', acct,
+        t.memberName || '', t.memberNumber || '', content,
+        t.status === '처리중' || t.status === '완료', t.status === '완료', t.answer || '',
+        t.status || '', t.type || '', t.answeredBy || '', t.answeredAt ? fmtDateFull(t.answeredAt) : '', t.createdAt ? fmtDateFull(t.createdAt) : ''
+      ]);
+    });
+    if(btn) btn.disabled = true;
+    return loadXlsxLib().then(function(XLSX){
+      var ws = XLSX.utils.aoa_to_sheet(aoa);
+      ws['!cols'] = [{ wch: 6 }, { wch: 11 }, { wch: 14 }, { wch: 9 }, { wch: 18 }, { wch: 16 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 50 }, { wch: 6 }, { wch: 8 }, { wch: 40 }, { wch: 8 }, { wch: 8 }, { wch: 18 }, { wch: 17 }, { wch: 17 }];
+      var wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, '접수목록');
+      var d = new Date(), p2 = function(n){ return (n < 10 ? '0' : '') + n; };
+      XLSX.writeFile(wb, '접수목록_' + d.getFullYear() + p2(d.getMonth() + 1) + p2(d.getDate()) + '_' + p2(d.getHours()) + p2(d.getMinutes()) + '.xlsx');
+      notify(rows.length + '건을 엑셀로 저장했습니다.');
+    }).catch(function(err){
+      console.error('ticket excel failed', err);
+      notify('엑셀 파일을 만들지 못했습니다. 인터넷 연결을 확인하고 다시 시도해주세요.');
+    }).then(function(){ if(btn) btn.disabled = false; });
+  }
+
   function initImport(){
+    var exp = $('#btn-export-tickets');
+    if(exp) exp.addEventListener('click', exportTicketsExcel);
     var open = $('#btn-open-import');
     if(!open) return;
     function close(){ if(imp.busy) return; $('#import-backdrop').hidden = true; impReset(); }
@@ -5058,6 +5103,7 @@
       $all('[data-tab="'+k+'"]').forEach(function(b){ add(b, tabs[k], b.querySelector('span')); });
     });
     add($('#btn-open-import'), 0);
+    add($('#btn-export-tickets'), 0);
     add($('#btn-delete-selected'), 1);
     add($('#btn-bulk-branch-change'), 1);
     add($('#btn-move-branches'), 0);
