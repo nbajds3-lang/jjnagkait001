@@ -443,6 +443,7 @@
   .charts-row2{ display:grid; grid-template-columns:1fr; gap:14px; }
   .chart-card{ padding:18px 18px 12px; }
   .chart-card h3{ font-size:13.5px; }
+  .chart-head{ display:flex; align-items:center; justify-content:space-between; gap:8px; }
   .chart-card .chart-sub{ font-size:11.5px; color:var(--ink-muted); margin-top:2px; margin-bottom:10px; }
   .chart-wrap{ position:relative; height:230px; }
   .chart-wrap.tall{ height:280px; }
@@ -1108,8 +1109,11 @@
 
       <div class="charts-grid">
         <div class="card chart-card">
-          <h3>월별 접수 추이</h3>
-          <p class="chart-sub">최근 6개월 신규 접수 건수</p>
+          <div class="chart-head">
+            <h3>월별 접수 추이</h3>
+            <select id="trend-year" class="branch-select" aria-label="연도 선택"></select>
+          </div>
+          <p class="chart-sub" id="trend-sub">1~12월 신규 접수 건수</p>
           <div class="chart-wrap" id="chart-trend-wrap"></div>
         </div>
 
@@ -3278,15 +3282,27 @@
   function lineChartSvg(labels, values, color){
     var W = 600, H = 220, padL = 30, padR = 10, padT = 14, padB = 24;
     var innerW = W - padL - padR, innerH = H - padT - padB;
-    var max = Math.max.apply(null, values.concat([1]));
+    var nums = values.filter(function(v){ return v != null; });
+    var max = Math.max.apply(null, nums.concat([1]));
     var niceMax = Math.max(1, Math.ceil(max * 1.15));
     var n = values.length;
     var stepX = n > 1 ? innerW / (n - 1) : 0;
+    var baseY = padT + innerH;
+    var xAt = function(i){ return padL + stepX * i; };
+    // null(아직 오지 않은 달 등)은 점·선을 그리지 않음
     var pts = values.map(function(v,i){
-      return [padL + stepX * i, padT + innerH * (1 - v / niceMax)];
+      return v == null ? null : [xAt(i), padT + innerH * (1 - v / niceMax)];
     });
-    var lineD = pts.map(function(p,i){ return (i===0?'M':'L')+p[0].toFixed(1)+' '+p[1].toFixed(1); }).join(' ');
-    var areaD = lineD + ' L'+pts[n-1][0].toFixed(1)+' '+(padT+innerH)+' L'+pts[0][0].toFixed(1)+' '+(padT+innerH)+' Z';
+    // null로 끊긴 구간마다 선·면적을 따로 그림
+    var segs = [], cur = [];
+    pts.forEach(function(p){ if(p){ cur.push(p); } else if(cur.length){ segs.push(cur); cur = []; } });
+    if(cur.length) segs.push(cur);
+    var lineD = '', areaD = '';
+    segs.forEach(function(s){
+      var d = s.map(function(p,i){ return (i===0?'M':'L')+p[0].toFixed(1)+' '+p[1].toFixed(1); }).join(' ');
+      lineD += (lineD ? ' ' : '') + d;
+      areaD += (areaD ? ' ' : '') + d + ' L'+s[s.length-1][0].toFixed(1)+' '+baseY+' L'+s[0][0].toFixed(1)+' '+baseY+' Z';
+    });
     var ticks = 4, gridLines = '', yLabels = '';
     for(var i=0;i<=ticks;i++){
       var v = Math.round(niceMax * i / ticks);
@@ -3295,15 +3311,16 @@
       yLabels += '<text x="'+(padL-6)+'" y="'+(y+3).toFixed(1)+'" text-anchor="end" font-size="10" fill="var(--ink-muted)">'+v+'</text>';
     }
     var xLabels = labels.map(function(l,i){
-      return '<text x="'+pts[i][0].toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle" font-size="10" fill="var(--ink-muted)">'+esc(l)+'</text>';
+      return '<text x="'+xAt(i).toFixed(1)+'" y="'+(H-8)+'" text-anchor="middle" font-size="10" fill="var(--ink-muted)">'+esc(l)+'</text>';
     }).join('');
     var dots = pts.map(function(p,i){
+      if(!p) return '';
       return '<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3.5" fill="'+color+'" stroke="var(--surface)" stroke-width="1.5"><title>'+esc(labels[i])+': '+values[i]+'건</title></circle>';
     }).join('');
     return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="100%" preserveAspectRatio="xMidYMid meet">'
       + gridLines + yLabels
-      + '<path d="'+areaD+'" fill="'+color+'" fill-opacity="0.14" stroke="none"/>'
-      + '<path d="'+lineD+'" fill="none" stroke="'+color+'" stroke-width="2"/>'
+      + (areaD ? '<path d="'+areaD+'" fill="'+color+'" fill-opacity="0.14" stroke="none"/>' : '')
+      + (lineD ? '<path d="'+lineD+'" fill="none" stroke="'+color+'" stroke-width="2"/>' : '')
       + dots + xLabels
       + '</svg>';
   }
@@ -3348,20 +3365,49 @@
     return '<div class="bar-chart">'+rows+'</div>';
   }
 
-  function renderTrendChart(){
-    var wrap = $('#chart-trend-wrap');
-    var dashTickets = dashboardScopedTickets();
-    if(!dashTickets.length){ wrap.innerHTML = emptyChartHtml('아직 데이터가 없습니다'); return; }
-    var months = [];
-    var now = new Date();
-    for(var i=5;i>=0;i--){
-      var d = new Date(now.getFullYear(), now.getMonth()-i, 1);
-      months.push({ key: d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0'), label: (d.getMonth()+1)+'월' });
-    }
-    var counts = months.map(function(m){
-      return dashTickets.filter(function(t){ return (t.createdAt||'').slice(0,7) === m.key; }).length;
+  var trendYear = null; // 대시보드 "월별 접수 추이"에서 고른 연도 (없으면 올해)
+
+  // 접수가 있는 연도 + 올해, 최신순
+  function trendYearOptions(tickets, thisYear){
+    var set = {}; set[thisYear] = true;
+    tickets.forEach(function(t){
+      var y = String(t.createdAt || '').slice(0,4);
+      if(/^\d{4}$/.test(y)) set[y] = true;
     });
-    wrap.innerHTML = lineChartSvg(months.map(function(m){ return m.label; }), counts, '#2a78d6');
+    return Object.keys(set).map(Number).sort(function(a,b){ return b - a; });
+  }
+
+  function renderTrendChart(){
+    var wrap = $('#chart-trend-wrap'), sel = $('#trend-year'), sub = $('#trend-sub');
+    var dashTickets = dashboardScopedTickets();
+    var now = new Date(), thisYear = now.getFullYear();
+    var years = trendYearOptions(dashTickets, thisYear);
+    if(years.indexOf(trendYear) === -1) trendYear = thisYear;
+    // 실시간 갱신 때 펼쳐 둔 드롭다운이 닫히지 않도록, 연도 목록이 바뀔 때만 다시 만듦
+    var key = years.join(',');
+    if(sel.dataset.years !== key){
+      sel.innerHTML = years.map(function(y){ return '<option value="'+y+'">'+y+'년</option>'; }).join('');
+      sel.dataset.years = key;
+    }
+    sel.value = String(trendYear);
+    sel.onchange = function(){ trendYear = Number(sel.value); renderTrendChart(); };
+
+    var counts = [0,0,0,0,0,0,0,0,0,0,0,0], prefix = trendYear + '-';
+    dashTickets.forEach(function(t){
+      var c = String(t.createdAt || '');
+      if(c.slice(0,5) !== prefix) return; // 날짜 없음·다른 연도 → 제외
+      var mi = parseInt(c.slice(5,7), 10);
+      if(mi >= 1 && mi <= 12) counts[mi-1]++;
+    });
+    var total = counts.reduce(function(s,v){ return s + v; }, 0);
+    sub.textContent = trendYear + '년 1~12월 신규 접수 건수 · 합계 ' + total + '건';
+    if(!dashTickets.length){ wrap.innerHTML = emptyChartHtml('아직 데이터가 없습니다'); return; }
+
+    var values = counts.map(function(v,i){
+      return (trendYear === thisYear && i > now.getMonth()) ? null : v; // 올해의 아직 오지 않은 달은 그리지 않음
+    });
+    var labels = counts.map(function(_,i){ return (i+1) + '월'; });
+    wrap.innerHTML = lineChartSvg(labels, values, '#2a78d6');
   }
 
   function renderStatusChart(){
